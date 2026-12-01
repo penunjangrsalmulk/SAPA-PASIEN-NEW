@@ -212,10 +212,10 @@ export class MediaStorage {
       updatedAt: new Date().toISOString(),
     };
 
-    // Simpan metadata ke localStorage
+    // Simpan metadata ke localStorage (hanya simpan inline base64 jika < 250KB agar kuota localStorage aman untuk data kunjungan)
     try {
       const persistUrl =
-        fallbackDataUrl && fallbackDataUrl.length < 3 * 1024 * 1024
+        fallbackDataUrl && fallbackDataUrl.length < 250 * 1024
           ? fallbackDataUrl
           : 'indexeddb://custom_media_blob_v2';
 
@@ -317,9 +317,13 @@ export class MediaStorage {
             if (!remote.subtitle || remote.subtitle.includes('KASIH SAYANG')) {
               remote.subtitle = '“MELAYANI DENGAN SEPENUH HATI”';
             }
-            // Simpan ke local cache agar saat offline tetap cepat
+            // Simpan metadata ringan ke local cache agar kuota localStorage aman untuk data kunjungan
             try {
-              localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(remote));
+              const cacheableRemote =
+                remote.url && remote.url.startsWith('data:') && remote.url.length >= 250 * 1024
+                  ? { ...remote, url: 'indexeddb://custom_media_blob_v2' }
+                  : remote;
+              localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(cacheableRemote));
             } catch {
               // ignore
             }

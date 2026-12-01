@@ -56,12 +56,23 @@ export function getSupabaseCredentials(): { url: string; anonKey: string } {
   const envUrl = (import.meta.env.VITE_SUPABASE_URL as string) || '';
   const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || '';
 
-  const storedUrl = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_URL) : null;
-  const storedKey = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_KEY) : null;
+  let storedUrl: string | null = null;
+  let storedKey: string | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      storedUrl = localStorage.getItem(STORAGE_KEY_URL);
+      storedKey = localStorage.getItem(STORAGE_KEY_KEY);
+    } catch {
+      // ignore storage read errors
+    }
+  }
+
+  const cleanStoredUrl = storedUrl && !storedUrl.includes('your-project') ? storedUrl : '';
+  const cleanStoredKey = storedKey && storedKey !== 'your-anon-key' ? storedKey : '';
 
   return {
-    url: sanitizeSupabaseUrl(storedUrl || envUrl || ''),
-    anonKey: (storedKey || envKey || '').trim().replace(/^['"]|['"]$/g, ''),
+    url: sanitizeSupabaseUrl(cleanStoredUrl || envUrl || ''),
+    anonKey: (cleanStoredKey || envKey || '').trim().replace(/^['"]|['"]$/g, ''),
   };
 }
 
@@ -81,11 +92,15 @@ export function saveSupabaseCredentials(url: string, anonKey: string) {
     const cleanUrl = sanitizeSupabaseUrl(url);
     const cleanKey = anonKey.trim().replace(/^['"]|['"]$/g, '');
 
-    if (cleanUrl) localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
-    else localStorage.removeItem(STORAGE_KEY_URL);
+    try {
+      if (cleanUrl) localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
+      else localStorage.removeItem(STORAGE_KEY_URL);
 
-    if (cleanKey) localStorage.setItem(STORAGE_KEY_KEY, cleanKey);
-    else localStorage.removeItem(STORAGE_KEY_KEY);
+      if (cleanKey) localStorage.setItem(STORAGE_KEY_KEY, cleanKey);
+      else localStorage.removeItem(STORAGE_KEY_KEY);
+    } catch (err) {
+      console.warn('Could not save Supabase credentials to localStorage:', err);
+    }
   }
 }
 

@@ -60,7 +60,7 @@ export const MobileFloatingNavBar: React.FC<MobileFloatingNavBarProps> = ({
   return (
     <nav
       aria-label="Navigasi Mobile"
-      className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-[430px] pointer-events-auto"
+      className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-[430px] pointer-events-auto"
     >
       {/* Outer Floating Pill Container (Matte Charcoal with Organic Pink Accent Contour) */}
       <div className="relative flex items-center justify-between bg-[#141517]/95 backdrop-blur-xl border border-neutral-800/90 rounded-full px-2 py-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.55)]">

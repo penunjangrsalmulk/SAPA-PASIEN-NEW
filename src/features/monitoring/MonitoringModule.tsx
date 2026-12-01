@@ -58,6 +58,7 @@ export const MonitoringModule: React.FC<MonitoringModuleProps> = ({ onNavigateTo
   const [selectedIssueForVerify, setSelectedIssueForVerify] = useState<Issue | null>(null);
   const [visitToDelete, setVisitToDelete] = useState<Visit | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Follow-up form inputs
   const [actionDescription, setActionDescription] = useState('');
@@ -242,6 +243,7 @@ export const MonitoringModule: React.FC<MonitoringModuleProps> = ({ onNavigateTo
   const handleConfirmDelete = async () => {
     if (!visitToDelete) return;
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       await DataStore.deleteVisit(visitToDelete.id);
       setVisitToDelete(null);
@@ -250,7 +252,7 @@ export const MonitoringModule: React.FC<MonitoringModuleProps> = ({ onNavigateTo
       }
     } catch (err) {
       console.error(err);
-      alert('Gagal menghapus data kunjungan.');
+      setDeleteError('Gagal menghapus data kunjungan. Silakan coba lagi.');
     } finally {
       setIsDeleting(false);
     }
@@ -1146,13 +1148,22 @@ export const MonitoringModule: React.FC<MonitoringModuleProps> = ({ onNavigateTo
                   Tindakan ini tidak dapat dibatalkan. Riwayat penghapusan akan dicatat ke dalam audit trail sistem RSUD Al-Mulk.
                 </span>
               </div>
+
+              {deleteError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-[11px]">
+                  {deleteError}
+                </div>
+              )}
             </div>
 
             <div className="px-6 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={isDeleting}
-                onClick={() => setVisitToDelete(null)}
+                onClick={() => {
+                  setVisitToDelete(null);
+                  setDeleteError(null);
+                }}
                 className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
               >
                 Batal

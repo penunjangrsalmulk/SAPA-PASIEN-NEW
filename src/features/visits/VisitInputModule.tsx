@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Save,
   CheckCircle2,
@@ -33,12 +33,28 @@ interface VisitInputModuleProps {
   onOpenSupabaseModal?: () => void;
 }
 
+const safeToIsoString = (value?: string, fallback?: Date): string => {
+  if (value && value.trim()) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  return (fallback || new Date()).toISOString();
+};
+
+const safeFormatLocalDateTime = (value?: string): string => {
+  if (!value) return '-';
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString('id-ID');
+};
+
 export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
   onSuccessNavigate,
   onOpenSupabaseModal,
 }) => {
-  const currentUser: UserProfile = useMemo(() => DataStore.getCurrentUser(), []);
-  const wards: Ward[] = useMemo(() => DataStore.getWards(), []);
+  const [currentUser, setCurrentUser] = useState<UserProfile>(() => DataStore.getCurrentUser());
+  const [wards, setWards] = useState<Ward[]>(() => DataStore.getWards());
 
   // Form State - Section 1: Tanggal Kunjungan & Identitas Pasien
   const [visitedAt, setVisitedAt] = useState(() => {
@@ -46,7 +62,7 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
     return now.toISOString().slice(0, 16);
   });
   const [patientName, setPatientName] = useState('');
-  const [wardId, setWardId] = useState(wards[0]?.id || '');
+  const [wardId, setWardId] = useState(() => DataStore.getWards()[0]?.id || '');
   const [roomNumber, setRoomNumber] = useState('1');
   const [companionName, setCompanionName] = useState('');
   const [companionRelation, setCompanionRelation] = useState('');
@@ -95,9 +111,25 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
 
   // UI state
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
-  const [createdVisitResult, setCreatedVisitResult] = useState<Visit | null>(null);
+  const [createdVisitResult, setCreatedVisitResult] = useState<
+    (Visit & { _cloudSynced?: boolean; _cloudError?: string }) | null
+  >(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    const unsub = DataStore.subscribe(() => {
+      setCurrentUser(DataStore.getCurrentUser());
+      const latestWards = DataStore.getWards();
+      setWards(latestWards);
+      setWardId((prev) => {
+        if (prev && latestWards.some((w) => w.id === prev)) return prev;
+        return latestWards[0]?.id || '';
+      });
+    });
+    return () => unsub();
+  }, []);
 
   // Auto enable hasIssue if any screening question is true
   const handleScreeningChange = (
@@ -115,7 +147,9 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
-    if (!visitedAt) newErrors.visitedAt = 'Tanggal dan waktu kunjungan wajib diisi';
+    if (!visitedAt || Number.isNaN(new Date(visitedAt).getTime())) {
+      newErrors.visitedAt = 'Tanggal dan waktu kunjungan wajib diisi dengan format valid';
+    }
     if (!patientName.trim()) newErrors.patientName = 'Nama Pasien wajib diisi';
     if (!wardId) newErrors.wardId = 'Pilih Ruangan Rawat Inap';
     if (!roomNumber) newErrors.roomNumber = 'Pilih nomor kamar (1-17)';
@@ -130,7 +164,17 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
     }
 
     setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    const hasErrors = Object.keys(newErrors).length > 0;
+    if (hasErrors) {
+      setSubmitError(null);
+      setTimeout(() => {
+        const firstInvalid = document.querySelector('[data-field-error="true"]');
+        if (firstInvalid && typeof firstInvalid.scrollIntoView === 'function') {
+          firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 50);
+    }
+    return !hasErrors;
   };
 
   const resetForm = () => {
@@ -160,17 +204,24 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
     setInitialAction('');
     setGeneralNotes('');
     setErrors({});
+    setSubmitError(null);
   };
 
   const handleSubmit = async (andAddNew = false) => {
+    setSubmitError(null);
     if (!validateForm()) return;
     setIsSubmitting(true);
+
+    const parsedDueAt =
+      dueAt && !Number.isNaN(new Date(dueAt).getTime())
+        ? new Date(dueAt).toISOString()
+        : undefined;
 
     const visitData: Omit<Visit, 'id' | 'created_at' | 'updated_at' | 'visit_number'> = {
       patient_name: patientName.trim(),
       ward_id: wardId,
       room_number: `Kamar ${roomNumber}`,
-      visited_at: new Date(visitedAt).toISOString(),
+      visited_at: safeToIsoString(visitedAt),
       visitor_id: currentUser.id,
       visitor_name: currentUser.full_name,
       companion_name: companionName.trim() || undefined,
@@ -198,10 +249,10 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
         description: issueDescription.trim(),
         priority: issuePriority,
         status: issueStatus,
-        assigned_unit: assignedUnit,
+        assigned_unit: assignedUnit.trim(),
         assigned_to: assignedTo.trim() || undefined,
         initial_action: initialAction.trim() || undefined,
-        due_at: dueAt ? new Date(dueAt).toISOString() : undefined,
+        due_at: parsedDueAt,
       };
     }
 
@@ -210,7 +261,7 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
       setIsSubmitting(false);
       setShowPreviewModal(false);
 
-      if (andAddNew) {
+      if (andAddNew && !(created as Visit & { _cloudError?: string })._cloudError) {
         setCreatedVisitResult(created);
         setTimeout(() => {
           resetForm();
@@ -220,9 +271,10 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
         setCreatedVisitResult(created);
       }
     } catch (err) {
-      console.error(err);
+      console.error('Error saving visit:', err);
       setIsSubmitting(false);
-      alert('Gagal menyimpan kunjungan. Silakan periksa kembali data input.');
+      const detail = err instanceof Error ? err.message : 'Terjadi kesalahan penyimpanan.';
+      setSubmitError(`Gagal menyimpan kunjungan: ${detail}`);
     }
   };
 
@@ -343,15 +395,20 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             {/* Tanggal & Waktu Kunjungan (Dipindahkan ke Awal) */}
-            <div>
+            <div data-field-error={errors.visitedAt ? 'true' : undefined}>
               <label className="block font-semibold text-slate-700 mb-1">
                 Tanggal & Waktu Kunjungan <span className="text-red-500">*</span>
               </label>
               <input
                 type="datetime-local"
                 value={visitedAt}
-                onChange={(e) => setVisitedAt(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 font-sans"
+                onChange={(e) => {
+                  setVisitedAt(e.target.value);
+                  if (errors.visitedAt) setErrors((prev) => ({ ...prev, visitedAt: '' }));
+                }}
+                className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 font-sans ${
+                  errors.visitedAt ? 'border-red-400 bg-red-50/40' : 'border-slate-300'
+                }`}
               />
               {errors.visitedAt && (
                 <p className="text-red-500 text-[11px] mt-1">{errors.visitedAt}</p>
@@ -359,7 +416,7 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
             </div>
 
             {/* Nama Pasien */}
-            <div>
+            <div data-field-error={errors.patientName ? 'true' : undefined}>
               <label className="block font-semibold text-slate-700 mb-1">
                 Nama Pasien <span className="text-red-500">*</span>
               </label>
@@ -367,8 +424,13 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                 type="text"
                 placeholder="Nama lengkap pasien"
                 value={patientName}
-                onChange={(e) => setPatientName(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => {
+                  setPatientName(e.target.value);
+                  if (errors.patientName) setErrors((prev) => ({ ...prev, patientName: '' }));
+                }}
+                className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 ${
+                  errors.patientName ? 'border-red-400 bg-red-50/40' : 'border-slate-300'
+                }`}
               />
               {errors.patientName && (
                 <p className="text-red-500 text-[11px] mt-1">{errors.patientName}</p>
@@ -376,21 +438,30 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
             </div>
 
             {/* Ruangan Rawat Inap */}
-            <div>
+            <div data-field-error={errors.wardId ? 'true' : undefined}>
               <label className="block font-semibold text-slate-700 mb-1">
                 Ruangan Rawat Inap <span className="text-red-500">*</span>
               </label>
               <select
                 value={wardId}
-                onChange={(e) => setWardId(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => {
+                  setWardId(e.target.value);
+                  if (errors.wardId) setErrors((prev) => ({ ...prev, wardId: '' }));
+                }}
+                className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 ${
+                  errors.wardId ? 'border-red-400 bg-red-50/40' : 'border-slate-300'
+                }`}
               >
+                {wards.length === 0 && <option value="">Memuat daftar ruangan...</option>}
                 {wards.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name}
                   </option>
                 ))}
               </select>
+              {errors.wardId && (
+                <p className="text-red-500 text-[11px] mt-1">{errors.wardId}</p>
+              )}
             </div>
 
             {/* Pemilihan Nomor Kamar (Angka 1-17) */}
@@ -801,7 +872,7 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div data-field-error={errors.assignedUnit ? 'true' : undefined}>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Unit Penanggung Jawab <span className="text-red-500">*</span>
                 </label>
@@ -809,15 +880,23 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                   type="text"
                   placeholder="Misal: IPSRS, Gizi, Farmasi, Keperawatan"
                   value={assignedUnit}
-                  onChange={(e) => setAssignedUnit(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  onChange={(e) => {
+                    setAssignedUnit(e.target.value);
+                    if (errors.assignedUnit) setErrors((prev) => ({ ...prev, assignedUnit: '' }));
+                  }}
+                  className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 ${
+                    errors.assignedUnit ? 'border-red-400 bg-red-50/40' : 'border-slate-300'
+                  }`}
                 />
                 {errors.assignedUnit && (
                   <p className="text-red-500 text-[11px] mt-1">{errors.assignedUnit}</p>
                 )}
               </div>
 
-              <div className="md:col-span-3">
+              <div
+                className="md:col-span-3"
+                data-field-error={errors.issueDescription ? 'true' : undefined}
+              >
                 <label className="block font-semibold text-slate-700 mb-1">
                   Uraian Masalah / Keluhan Pasien <span className="text-red-500">*</span>
                 </label>
@@ -825,8 +904,15 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                   rows={2}
                   placeholder="Uraikan keluhan secara jelas, spesifik, dan objektif..."
                   value={issueDescription}
-                  onChange={(e) => setIssueDescription(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  onChange={(e) => {
+                    setIssueDescription(e.target.value);
+                    if (errors.issueDescription) {
+                      setErrors((prev) => ({ ...prev, issueDescription: '' }));
+                    }
+                  }}
+                  className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 ${
+                    errors.issueDescription ? 'border-red-400 bg-red-50/40' : 'border-slate-300'
+                  }`}
                 />
                 {errors.issueDescription && (
                   <p className="text-red-500 text-[11px] mt-1">{errors.issueDescription}</p>
@@ -904,6 +990,29 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
           />
         </div>
 
+        {/* Validation or Submit Error Banner */}
+        {(Object.values(errors).some(Boolean) || submitError) && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3 text-xs text-red-900">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold">
+                {submitError ? 'Penyimpanan Gagal' : 'Mohon Lengkapi Data Wajib Terlebih Dahulu'}
+              </div>
+              {submitError ? (
+                <p>{submitError}</p>
+              ) : (
+                <ul className="list-disc list-inside space-y-0.5 text-red-800">
+                  {Object.values(errors)
+                    .filter(Boolean)
+                    .map((msg, idx) => (
+                      <li key={idx}>{msg}</li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Form Action Buttons */}
         <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <button
@@ -915,7 +1024,7 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
             <span>Reset Formulir</span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -931,16 +1040,16 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSubmit(true)}
-              className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors"
+              className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>Simpan & Tambah Kunjungan</span>
+              <span>{isSubmitting ? 'Menyimpan...' : 'Simpan & Tambah Kunjungan'}</span>
             </button>
 
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs"
+              className="flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs disabled:opacity-50"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>{isSubmitting ? 'Menyimpan...' : 'Simpan Kunjungan'}</span>
@@ -970,7 +1079,7 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                 <div>
                   <span className="text-slate-400">Waktu Kunjungan:</span>{' '}
                   <span className="font-semibold text-slate-800">
-                    {new Date(visitedAt).toLocaleString('id-ID')}
+                    {safeFormatLocalDateTime(visitedAt)}
                   </span>
                 </div>
                 <div>
@@ -1020,6 +1129,12 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                   </p>
                 </div>
               )}
+              {submitError && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-red-800 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{submitError}</span>
+                </div>
+              )}
             </div>
 
             <div className="px-6 py-3 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
@@ -1034,9 +1149,9 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit(false)}
-                className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
               >
-                Konfirmasi & Simpan
+                {isSubmitting ? 'Menyimpan...' : 'Konfirmasi & Simpan'}
               </button>
             </div>
           </div>
@@ -1058,26 +1173,51 @@ export const VisitInputModule: React.FC<VisitInputModuleProps> = ({
               <div className="pt-1 flex justify-center">
                 <span
                   className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium border ${
-                    (createdVisitResult as unknown as { _cloudSynced?: boolean })._cloudSynced
+                    createdVisitResult._cloudSynced
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                       : 'bg-amber-50 text-amber-800 border-amber-200'
                   }`}
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      (createdVisitResult as unknown as { _cloudSynced?: boolean })._cloudSynced
+                      createdVisitResult._cloudSynced
                         ? 'bg-emerald-500 animate-pulse'
                         : 'bg-amber-500'
                     }`}
                   />
                   <span>
-                    {(createdVisitResult as unknown as { _cloudSynced?: boolean })._cloudSynced
+                    {createdVisitResult._cloudSynced
                       ? 'Tersinkronisasi ke Cloud Supabase & Vercel'
                       : 'Tersimpan di Penyimpanan Lokal'}
                   </span>
                 </span>
               </div>
             </div>
+
+            {createdVisitResult._cloudError && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-left text-[11px] text-amber-900 space-y-1.5">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Sinkronisasi Cloud Belum Berhasil</span>
+                </div>
+                <p className="text-amber-800 leading-relaxed">
+                  Data tersimpan aman di perangkat ini, namun gagal dikirim ke Supabase:{' '}
+                  <span className="font-mono">{createdVisitResult._cloudError}</span>
+                </p>
+                {onOpenSupabaseModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatedVisitResult(null);
+                      onOpenSupabaseModal();
+                    }}
+                    className="text-amber-900 underline font-semibold hover:text-amber-700"
+                  >
+                    Periksa Pengaturan Database Supabase
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl font-mono text-xs">
               <div className="text-[11px] text-slate-400">Nomor Registrasi Kunjungan:</div>

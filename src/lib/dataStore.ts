@@ -599,6 +599,8 @@ const STORAGE_USERS = 'sapa_users_v5';
 const STORAGE_HOSPITAL_PROFILE = 'sapa_hospital_profile_v5';
 const STORAGE_SLA_SETTINGS = 'sapa_sla_settings_v5';
 const STORAGE_ISSUE_CATEGORIES = 'sapa_issue_categories_v5';
+const STORAGE_PENDING_VISITS = 'sapa_pending_visit_ids_v1';
+const STORAGE_PENDING_ISSUES = 'sapa_pending_issue_ids_v1';
 
 export class DataStore {
   private static visits: Visit[] = [];
@@ -610,6 +612,8 @@ export class DataStore {
   private static hospitalProfile: HospitalProfile = INITIAL_HOSPITAL_PROFILE;
   private static slaSettings: SlaSetting[] = [];
   private static issueCategories: IssueCategorySetting[] = [];
+  private static pendingVisitIds: string[] = [];
+  private static pendingIssueIds: string[] = [];
   private static listeners: Array<() => void> = [];
   private static isSyncing = false;
   private static realtimeSubscribed = false;
@@ -731,6 +735,20 @@ export class DataStore {
       this.saveIssueCategories();
     }
 
+    // 10. Load pending cloud sync queues
+    try {
+      const pv = localStorage.getItem(STORAGE_PENDING_VISITS);
+      this.pendingVisitIds = pv ? JSON.parse(pv) : [];
+    } catch {
+      this.pendingVisitIds = [];
+    }
+    try {
+      const pi = localStorage.getItem(STORAGE_PENDING_ISSUES);
+      this.pendingIssueIds = pi ? JSON.parse(pi) : [];
+    } catch {
+      this.pendingIssueIds = [];
+    }
+
     // Attempt cloud sync and setup realtime if connected
     if (isSupabaseConfigured()) {
       this.syncFromSupabase();
@@ -738,52 +756,69 @@ export class DataStore {
     }
   }
 
-  private static saveVisits() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_VISITS, JSON.stringify(this.visits));
+  private static safeSetStorage(key: string, value: string) {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(key, value);
+    } catch (err) {
+      // Handle QuotaExceededError (e.g., if uploaded image previously filled localStorage)
+      try {
+        // Trim audit logs first if needed
+        if (this.auditLogs.length > 30) {
+          this.auditLogs = this.auditLogs.slice(0, 30);
+          localStorage.setItem(STORAGE_AUDIT, JSON.stringify(this.auditLogs));
+        }
+        // If still tight and key is not welcome media, clear large inline base64 from welcome media cache (IndexedDB holds the blob)
+        const mediaRaw = localStorage.getItem('sapa_welcome_media_config_v2');
+        if (mediaRaw && mediaRaw.length > 250 * 1024) {
+          const parsed = JSON.parse(mediaRaw);
+          if (parsed && typeof parsed === 'object' && parsed.url?.startsWith('data:')) {
+            parsed.url = 'indexeddb://custom_media_blob_v2';
+            localStorage.setItem('sapa_welcome_media_config_v2', JSON.stringify(parsed));
+          }
+        }
+        localStorage.setItem(key, value);
+      } catch (retryErr) {
+        console.warn(`LocalStorage quota exceeded for ${key}, continuing in memory/cloud:`, retryErr);
+      }
     }
+  }
+
+  private static saveVisits() {
+    this.safeSetStorage(STORAGE_VISITS, JSON.stringify(this.visits));
   }
 
   private static saveIssues() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_ISSUES, JSON.stringify(this.issues));
-    }
+    this.safeSetStorage(STORAGE_ISSUES, JSON.stringify(this.issues));
   }
 
   private static saveAudit() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_AUDIT, JSON.stringify(this.auditLogs));
-    }
+    this.safeSetStorage(STORAGE_AUDIT, JSON.stringify(this.auditLogs));
   }
 
   private static saveWards() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_WARDS, JSON.stringify(this.wards));
-    }
+    this.safeSetStorage(STORAGE_WARDS, JSON.stringify(this.wards));
   }
 
   private static saveUsers() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_USERS, JSON.stringify(this.users));
-    }
+    this.safeSetStorage(STORAGE_USERS, JSON.stringify(this.users));
   }
 
   private static saveHospitalProfile() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_HOSPITAL_PROFILE, JSON.stringify(this.hospitalProfile));
-    }
+    this.safeSetStorage(STORAGE_HOSPITAL_PROFILE, JSON.stringify(this.hospitalProfile));
   }
 
   private static saveSlaSettings() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_SLA_SETTINGS, JSON.stringify(this.slaSettings));
-    }
+    this.safeSetStorage(STORAGE_SLA_SETTINGS, JSON.stringify(this.slaSettings));
   }
 
   private static saveIssueCategories() {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_ISSUE_CATEGORIES, JSON.stringify(this.issueCategories));
-    }
+    this.safeSetStorage(STORAGE_ISSUE_CATEGORIES, JSON.stringify(this.issueCategories));
+  }
+
+  private static savePendingQueues() {
+    this.safeSetStorage(STORAGE_PENDING_VISITS, JSON.stringify(this.pendingVisitIds));
+    this.safeSetStorage(STORAGE_PENDING_ISSUES, JSON.stringify(this.pendingIssueIds));
   }
 
   static subscribe(callback: () => void) {
@@ -868,9 +903,7 @@ export class DataStore {
 
   static setCurrentUser(user: UserProfile) {
     this.currentUser = user;
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_CURRENT_USER, JSON.stringify(user));
-    }
+    this.safeSetStorage(STORAGE_CURRENT_USER, JSON.stringify(user));
     this.addAuditLog({
       actor_id: user.id,
       actor_name: user.full_name,
@@ -971,9 +1004,7 @@ export class DataStore {
 
     if (this.currentUser.id === id) {
       this.currentUser = { ...this.users[index] };
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(STORAGE_CURRENT_USER, JSON.stringify(this.currentUser));
-      }
+      this.safeSetStorage(STORAGE_CURRENT_USER, JSON.stringify(this.currentUser));
     }
 
     this.saveUsers();
@@ -1463,9 +1494,26 @@ export class DataStore {
     const now = new Date();
     const year = now.getFullYear();
     const month = String(now.getMonth() + 1).padStart(2, '0');
-    const count = this.visits.length + 1;
-    const seq = String(count).padStart(4, '0');
-    return `VIS-${year}${month}-${seq}`;
+    const prefix = `VIS-${year}${month}-`;
+
+    let maxSeq = 0;
+    for (const v of this.visits) {
+      if (v.visit_number && v.visit_number.startsWith(prefix)) {
+        const suffix = v.visit_number.slice(prefix.length).split('-')[0];
+        const parsed = parseInt(suffix, 10);
+        if (!isNaN(parsed) && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+
+    let nextSeq = maxSeq + 1;
+    let candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+    while (this.visits.some((v) => v.visit_number === candidate)) {
+      nextSeq++;
+      candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+    }
+    return candidate;
   }
 
   static async createVisit(
@@ -1473,8 +1521,9 @@ export class DataStore {
     issueData?: Omit<Issue, 'id' | 'visit_id' | 'created_at' | 'updated_at'>
   ): Promise<Visit> {
     const now = new Date().toISOString();
-    const visitId = `vis-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const visitNumber = this.generateVisitNumber();
+    const randSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const visitId = `vis-${Date.now()}-${randSuffix}`;
+    let visitNumber = this.generateVisitNumber();
     const ward = this.getWardById(visitData.ward_id);
 
     const newVisit: Visit = {
@@ -1489,7 +1538,7 @@ export class DataStore {
     let newIssue: Issue | undefined = undefined;
 
     if (visitData.has_issue && issueData) {
-      const issueId = `iss-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const issueId = `iss-${Date.now()}-${randSuffix}`;
       newIssue = {
         ...issueData,
         id: issueId,
@@ -1503,7 +1552,7 @@ export class DataStore {
         visitor_name: newVisit.visitor_name,
         follow_up_logs: [
           {
-            id: `log-${Date.now()}`,
+            id: `log-${Date.now()}-${randSuffix}`,
             issue_id: issueId,
             action_description:
               issueData.initial_action || 'Keluhan dicatat saat kunjungan sapa pasien.',
@@ -1536,46 +1585,68 @@ export class DataStore {
       },
     });
 
+    // Mark as pending until confirmed synced to Supabase
+    this.pendingVisitIds = Array.from(new Set([visitId, ...this.pendingVisitIds]));
+    if (newIssue) {
+      this.pendingIssueIds = Array.from(new Set([newIssue.id, ...this.pendingIssueIds]));
+    }
+    this.savePendingQueues();
+
     // Cloud sync to Supabase
     const supabase = getSupabaseClient();
     if (supabase) {
       try {
-        const { error: visitErr } = await supabase.from('visits').insert([
-          {
-            id: newVisit.id,
-            visit_number: newVisit.visit_number,
-            patient_name: newVisit.patient_name,
-            ward_id: newVisit.ward_id,
-            ward_name: newVisit.ward_name,
-            room_number: newVisit.room_number,
-            visited_at: newVisit.visited_at,
-            visitor_id: this.currentUser.id,
-            visitor_name: newVisit.visitor_name,
-            companion_name: newVisit.companion_name,
-            companion_relation: newVisit.companion_relation,
-            social_observation: newVisit.social_observation,
-            social_notes: newVisit.social_notes,
-            psychological_observation: newVisit.psychological_observation,
-            psychological_notes: newVisit.psychological_notes,
-            spiritual_observation: newVisit.spiritual_observation,
-            spiritual_notes: newVisit.spiritual_notes,
-            comfort_score: newVisit.comfort_score,
-            cleanliness_score: newVisit.cleanliness_score,
-            communication_score: newVisit.communication_score,
-            responsiveness_score: newVisit.responsiveness_score,
-            overall_satisfaction_score: newVisit.overall_satisfaction_score,
-            has_issue: newVisit.has_issue,
-            general_notes: newVisit.general_notes,
-            created_at: newVisit.created_at,
-            updated_at: newVisit.updated_at,
-          },
-        ]);
+        const buildVisitRow = (vNum: string) => ({
+          id: newVisit.id,
+          visit_number: vNum,
+          patient_name: newVisit.patient_name,
+          ward_id: newVisit.ward_id,
+          ward_name: newVisit.ward_name,
+          room_number: newVisit.room_number,
+          visited_at: newVisit.visited_at,
+          visitor_id: this.currentUser.id,
+          visitor_name: newVisit.visitor_name,
+          companion_name: newVisit.companion_name,
+          companion_relation: newVisit.companion_relation,
+          social_observation: newVisit.social_observation,
+          social_notes: newVisit.social_notes,
+          psychological_observation: newVisit.psychological_observation,
+          psychological_notes: newVisit.psychological_notes,
+          spiritual_observation: newVisit.spiritual_observation,
+          spiritual_notes: newVisit.spiritual_notes,
+          comfort_score: newVisit.comfort_score,
+          cleanliness_score: newVisit.cleanliness_score,
+          communication_score: newVisit.communication_score,
+          responsiveness_score: newVisit.responsiveness_score,
+          overall_satisfaction_score: newVisit.overall_satisfaction_score,
+          has_issue: newVisit.has_issue,
+          general_notes: newVisit.general_notes,
+          created_at: newVisit.created_at,
+          updated_at: newVisit.updated_at,
+        });
+
+        let { error: visitErr } = await supabase.from('visits').insert([buildVisitRow(visitNumber)]);
+
+        // If another user inserted the same visit_number in parallel, generate a collision-proof number and retry
+        if (visitErr && (visitErr.code === '23505' || visitErr.message?.toLowerCase().includes('duplicate'))) {
+          visitNumber = `${visitNumber}-${randSuffix}`;
+          newVisit.visit_number = visitNumber;
+          if (newIssue) {
+            newIssue.visit_number = visitNumber;
+            this.saveIssues();
+          }
+          this.saveVisits();
+          const retryRes = await supabase.from('visits').insert([buildVisitRow(visitNumber)]);
+          visitErr = retryRes.error;
+        }
 
         if (visitErr) {
           console.error('Supabase visit push failed (table missing or RLS error):', visitErr);
           (newVisit as unknown as Record<string, unknown>)._cloudSynced = false;
           (newVisit as unknown as Record<string, unknown>)._cloudError = visitErr.message;
         } else {
+          this.pendingVisitIds = this.pendingVisitIds.filter((id) => id !== visitId);
+          this.savePendingQueues();
           (newVisit as unknown as Record<string, unknown>)._cloudSynced = true;
         }
 
@@ -1604,6 +1675,13 @@ export class DataStore {
           ]);
           if (issueErr) {
             console.error('Supabase issue push failed:', issueErr);
+            if (!visitErr) {
+              (newVisit as unknown as Record<string, unknown>)._cloudSynced = false;
+              (newVisit as unknown as Record<string, unknown>)._cloudError = issueErr.message;
+            }
+          } else {
+            this.pendingIssueIds = this.pendingIssueIds.filter((id) => id !== newIssue.id);
+            this.savePendingQueues();
           }
         }
       } catch (err) {
@@ -1866,7 +1944,16 @@ export class DataStore {
             this.saveIssueCategories();
           } else if (item.key === 'welcome_media_config' && item.value) {
             try {
-              localStorage.setItem('sapa_welcome_media_config_v2', JSON.stringify(item.value));
+              const mediaVal = item.value;
+              const cacheVal =
+                mediaVal &&
+                typeof mediaVal === 'object' &&
+                typeof mediaVal.url === 'string' &&
+                mediaVal.url.startsWith('data:') &&
+                mediaVal.url.length >= 250 * 1024
+                  ? { ...mediaVal, url: 'indexeddb://custom_media_blob_v2' }
+                  : mediaVal;
+              localStorage.setItem('sapa_welcome_media_config_v2', JSON.stringify(cacheVal));
             } catch {
               // quota safeguard
             }
@@ -1901,26 +1988,38 @@ export class DataStore {
         }
       }
 
-      // 4. Fetch visits
+      // 4. Fetch visits (preserving any locally pending unsynced visits)
       const { data: visitsData, error: visitsError } = await supabase
         .from('visits')
         .select('*')
         .order('visited_at', { ascending: false });
 
       if (!visitsError && visitsData && visitsData.length > 0) {
-        this.visits = visitsData;
+        const remoteIds = new Set(visitsData.map((v: Visit) => v.id));
+        const stillPendingVisits = this.visits.filter(
+          (v) => this.pendingVisitIds.includes(v.id) && !remoteIds.has(v.id)
+        );
+        this.pendingVisitIds = this.pendingVisitIds.filter((id) => !remoteIds.has(id));
+        this.visits = [...stillPendingVisits, ...visitsData];
         this.saveVisits();
+        this.savePendingQueues();
       }
 
-      // 5. Fetch issues
+      // 5. Fetch issues (preserving any locally pending unsynced issues)
       const { data: issuesData, error: issuesError } = await supabase
         .from('issues')
         .select('*')
         .order('created_at', { ascending: false });
 
       if (!issuesError && issuesData && issuesData.length > 0) {
-        this.issues = issuesData;
+        const remoteIssueIds = new Set(issuesData.map((i: Issue) => i.id));
+        const stillPendingIssues = this.issues.filter(
+          (i) => this.pendingIssueIds.includes(i.id) && !remoteIssueIds.has(i.id)
+        );
+        this.pendingIssueIds = this.pendingIssueIds.filter((id) => !remoteIssueIds.has(id));
+        this.issues = [...stillPendingIssues, ...issuesData];
         this.saveIssues();
+        this.savePendingQueues();
       }
 
       // 6. Fetch audit logs
